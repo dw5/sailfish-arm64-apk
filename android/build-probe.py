@@ -157,10 +157,13 @@ def main():
     parser.add_argument('--keystore', type=Path, help='自定义签名 keystore 路径（默认复用构建目录密钥以兼容覆盖安装）')
     parser.add_argument('--ks-pass', default='pass:android', help='apksigner --ks-pass 参数')
     parser.add_argument('--ks-alias', help='签名密钥别名（可选）')
+    parser.add_argument('--repack', nargs=2, metavar=('APK', 'SHA256'), help='rebuild the Java app and resources around the native files of a pinned release APK')
+    parser.add_argument('--translations-from', type=Path, help='pinned Vince ZIP: with --repack, add every Sailfish translation')
+    parser.add_argument('--keep-unverified', action='store_true', help='with --repack, keep the binaries that have no source or build recipe (sfos-sshd, Sailfish Club)')
     parser.add_argument('--termux-mirror', default=TERMUX)
     parser.add_argument('--alpine-mirror', default=ALPINE)
     args = parser.parse_args()
-    desktop = args.quick and (args.quick / 'desktop.zip').is_file()
+    desktop = bool(args.repack) or (args.quick and (args.quick / 'desktop.zip').is_file())
     test_profile = args.test_profile or args.device_tests
     if args.release and (test_profile or args.boot_test):
         parser.error('--release cannot be combined with test flags')
@@ -168,6 +171,13 @@ def main():
         parser.error('native tests require a --quick desktop kit')
     if test_profile and args.boot_test:
         parser.error('--boot-test runs in a separate package')
+    if args.repack and (args.quick or args.vince or args.image or args.virgl or args.test_from or args.test_profile
+                        or args.device_tests or args.boot_test):
+        parser.error('--repack only builds the desktop app')
+    if (args.translations_from or args.keep_unverified) and not args.repack:
+        parser.error('--translations-from and --keep-unverified need --repack')
+    if args.repack:
+        args.repack[0] = Path(args.repack[0]).resolve()
     if args.quick and (args.vince or args.image or args.virgl or args.test_from):
         parser.error('--quick is a separate native build')
     if args.termux_glibc and not args.vince:
@@ -203,11 +213,11 @@ def main():
     if classes.exists():
         shutil.rmtree(classes)
     classes.mkdir()
-    src = ROOT / ('native-probe' if args.vince or args.quick else 'src/main')
-    if args.quick:
+    src = ROOT / ('native-probe' if args.vince or args.quick or args.repack else 'src/main')
+    if args.quick or args.repack:
         src = src / 'quick'
     sources = sorted((src / 'java').rglob('*.java'))
-    if args.quick:
+    if args.quick or args.repack:
         for shared in ('TouchSlots.java', 'PcmOutput.java'):
             sources.append(ROOT / 'src/main/java/org/sailfishos/vmprobe' / shared)
     if args.device_tests or args.boot_test:
@@ -237,7 +247,7 @@ def main():
 </manifest>''', encoding='utf-8')
     elif desktop:
         package = 'org.sailfishos.nativechecks' if test_profile else 'org.sailfishos.nativedesktop'
-        label = 'Sailfish Native Test' if test_profile else '凤尾鱼'
+        label = 'Sailfish Native Test' if test_profile else '@string/app_name'
         rename = ['--rename-manifest-package', package]
         xml = manifest.read_text(encoding='utf-8').replace('android:label="Sailfish Native Graphics"',
                                                           f'android:label="{label}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"')
@@ -300,7 +310,10 @@ def main():
         '--min-sdk-version', MIN_API, '--target-sdk-version', '28', '-o', 'probe-unsigned.apk')
     with zipfile.ZipFile(WORK / 'probe-unsigned.apk', 'a') as apk:
         apk.write(WORK / 'classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
-        if args.vince or args.quick:
+        if args.repack:
+            from repack import add_release
+            add_release(apk, *args.repack, args.translations_from, args.keep_unverified)
+        elif args.vince or args.quick:
             from native_payload import add_native
             runtime = None
             if args.termux_glibc or args.quick:
@@ -355,6 +368,8 @@ def main():
         output = 'sailfish-native-checks.apk'
     elif args.test_profile:
         output = 'sailfish-native-profile.apk'
+    elif args.repack:
+        output = f'SailDroid_{version}_{"release" if args.release else "debug"}.apk'
     elif args.quick:
         if desktop:
             suffix = 'release' if args.release else 'debug'

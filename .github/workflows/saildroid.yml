@@ -1,0 +1,82 @@
+# Builds SailDroid from the pinned upstream release (see SAILDROID.md).
+# The APK contains Jolla's proprietary software, so it is uploaded only when this runs in a private
+# repository. Artifacts of a public repository can be downloaded by any signed-in GitHub user.
+name: SailDroid APK
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/saildroid.yml']
+  pull_request:
+    paths: ['android/**', '.github/workflows/saildroid.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: saildroid-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RELEASE_URL: https://github.com/zixing131/sailfish-arm64-apk/releases/download/v0.9.6/0.9.6_release.apk
+  RELEASE_SHA256: 7fadc6c2e6ed6587fdbb423daf7d16bcaf9bc39de709b120bbbdec57e99c713e
+  VINCE_URL: https://gitlab.com/Sailfish-On-Vince/vince-ci/-/jobs/17595322389/artifacts/download
+  VINCE_SHA256: 3883991fe6f8261872317f0772a47d4da00c08b9051ec1482f0b4f0e59894e04
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lbzip2 python3-pyelftools python3-zstandard
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
+      - name: Test the language selection
+        run: |
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          out="$RUNNER_TEMP/test"
+          javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-36/android.jar" -d "$out" \
+            android/native-probe/quick/java/*.java android/src/main/java/org/sailfishos/vmprobe/{TouchSlots,PcmOutput}.java \
+            android/tests/org/sailfishos/nativequick/{LanguageTest,DesktopFilesTest}.java
+          java -cp "$out" org.sailfishos.nativequick.LanguageTest
+          java -cp "$out:$ANDROID_HOME/platforms/android-36/android.jar" org.sailfishos.nativequick.DesktopFilesTest
+      - name: Download the pinned release and system image
+        run: |
+          mkdir "$RUNNER_TEMP/in" && cd "$RUNNER_TEMP/in"
+          curl -fsSL --retry 3 -o release.apk "$RELEASE_URL" &
+          curl -fsSL --retry 3 -o artifact.zip "$VINCE_URL"
+          wait $!
+          unzip -p artifact.zip '*.zip' > vince.zip
+          rm artifact.zip
+          printf '%s  %s\n' "$RELEASE_SHA256" release.apk "$VINCE_SHA256" vince.zip | sha256sum -c
+      - name: Restore the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          else
+            echo '::warning::No KEYSTORE_BASE64 secret: signing with a throwaway key. This APK cannot update an earlier install.'
+          fi
+      - name: Build
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          key=()
+          if [ -f "$RUNNER_TEMP/release.jks" ]; then
+            key=(--keystore "$RUNNER_TEMP/release.jks" --ks-pass env:KEYSTORE_PASSWORD)
+          fi
+          /usr/bin/python3 android/build-probe.py --release --repack "$RUNNER_TEMP/in/release.apk" "$RELEASE_SHA256" \
+            --translations-from "$RUNNER_TEMP/in/vince.zip" "${key[@]}"
+          sha256sum android/.probe-build/SailDroid_*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the APK (private repositories only)
+        if: github.event.repository.private
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: saildroid-apk
+          path: android/.probe-build/SailDroid_*.apk
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

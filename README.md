@@ -1,3 +1,5 @@
+> This is the SailDroid fork: English interface, more languages and a CI build. See [SAILDROID.md](SAILDROID.md).
+
 # Sailfish Native ARM64 for Android (凤尾鱼)
 
 English | [简体中文](README.zh-CN.md)
